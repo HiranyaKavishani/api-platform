@@ -77,22 +77,22 @@ func TestDeleteDeployment_GatewayOriginatedIsReadOnly(t *testing.T) {
 	}
 
 	mcp := &MCPDeploymentService{artifactRepo: d.artifactRepo, mcpRepo: repository.NewMCPProxyRepo(d.db)}
-	if err := mcp.DeleteDeploymentByHandle("dp-mcp", "dep-1", importTestOrgID); !apperror.ArtifactReadOnly.Is(err) {
+	if err := mcp.DeleteDeploymentByHandle("dp-mcp", "dep-1", importTestOrgID, "tester"); !apperror.ArtifactReadOnly.Is(err) {
 		t.Errorf("MCP DeleteDeploymentByHandle error = %v, want ArtifactReadOnly", err)
 	}
 
 	gql := &GraphQLAPIDeploymentService{graphqlRepo: d.graphqlAPIRepo}
-	if err := gql.DeleteGraphQLAPIDeployment("dp-gql", "dep-1", importTestOrgID); !apperror.ArtifactReadOnly.Is(err) {
+	if err := gql.DeleteGraphQLAPIDeployment("dp-gql", "dep-1", importTestOrgID, "tester"); !apperror.ArtifactReadOnly.Is(err) {
 		t.Errorf("GraphQL DeleteGraphQLAPIDeployment error = %v, want ArtifactReadOnly", err)
 	}
 
 	provider := &LLMProviderDeploymentService{providerRepo: repository.NewLLMProviderRepo(d.db)}
-	if err := provider.DeleteLLMProviderDeployment("dp-provider", "dep-1", importTestOrgID); !apperror.ArtifactReadOnly.Is(err) {
+	if err := provider.DeleteLLMProviderDeployment("dp-provider", "dep-1", importTestOrgID, "tester"); !apperror.ArtifactReadOnly.Is(err) {
 		t.Errorf("LLM provider DeleteLLMProviderDeployment error = %v, want ArtifactReadOnly", err)
 	}
 
 	proxy := &LLMProxyDeploymentService{proxyRepo: repository.NewLLMProxyRepo(d.db)}
-	if err := proxy.DeleteLLMProxyDeployment("dp-proxy", "dep-1", importTestOrgID); !apperror.ArtifactReadOnly.Is(err) {
+	if err := proxy.DeleteLLMProxyDeployment("dp-proxy", "dep-1", importTestOrgID, "tester"); !apperror.ArtifactReadOnly.Is(err) {
 		t.Errorf("LLM proxy DeleteLLMProxyDeployment error = %v, want ArtifactReadOnly", err)
 	}
 }

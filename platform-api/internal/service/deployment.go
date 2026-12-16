@@ -95,7 +95,7 @@ func NewDeploymentService(
 		gatewayEventsService: gatewayEventsService,
 		auditRepo:            auditRepo,
 		apiUtil:              apiUtil,
-		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, cfg, slogger),
+		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, auditRepo, cfg, slogger),
 		cfg:                  cfg,
 		slogger:              slogger,
 	}
@@ -148,8 +148,8 @@ func (s *DeploymentService) GetBuilds(apiUUID, orgUUID string, limit int) (*api.
 }
 
 // DeleteBuild removes one of an API's builds.
-func (s *DeploymentService) DeleteBuild(apiUUID, buildID, orgUUID string) error {
-	return s.builds.Delete(apiUUID, buildID, orgUUID, constants.RestApi)
+func (s *DeploymentService) DeleteBuild(apiUUID, buildID, orgUUID, actor string) error {
+	return s.builds.Delete(apiUUID, buildID, orgUUID, constants.RestApi, actor)
 }
 
 // buildLimitError turns the repository's limit signal into the conflict a caller
@@ -471,6 +471,10 @@ func (s *DeploymentService) DeployAPI(apiUUID string, req *api.DeployRequest, or
 		// associated) gateway so keys created before this association are recognized
 		// immediately, rather than only after the controller's next reconnect sync.
 		s.backfillAPIKeysToGateway(apiUUID, gatewayID, createdBy)
+	}
+
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("DEPLOY", deploymentID, "deployment", orgUUID, createdBy)
 	}
 
 	resp, err := toAPIDeploymentResponse(
@@ -1053,12 +1057,12 @@ func (s *DeploymentService) GetBuildsByHandle(apiHandle, orgUUID string, limit i
 }
 
 // DeleteBuildByHandle deletes one build of an API identified by its handle.
-func (s *DeploymentService) DeleteBuildByHandle(apiHandle, buildID, orgUUID string) error {
+func (s *DeploymentService) DeleteBuildByHandle(apiHandle, buildID, orgUUID, actor string) error {
 	apiUUID, err := s.getUUIDByHandle(apiHandle, orgUUID)
 	if err != nil {
 		return err
 	}
-	return s.DeleteBuild(apiUUID, buildID, orgUUID)
+	return s.DeleteBuild(apiUUID, buildID, orgUUID, actor)
 }
 
 // DeployAPIByHandle creates a new immutable deployment artifact using API handle

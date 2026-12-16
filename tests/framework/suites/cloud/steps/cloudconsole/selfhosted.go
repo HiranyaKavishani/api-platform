@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -84,6 +86,7 @@ func (s *Steps) registerSelfHostedGatewaySteps(sc stepRegistrar) {
 	sc.Step(`^I delete the synthetic self-hosted APIP gateway$`, s.deleteSelfHostedGateway)
 	sc.Step(`^the self-hosted APIP gateway should eventually be absent$`, s.verifySelfHostedGatewayDeleted)
 	s.registerLocalGatewaySteps(sc)
+	s.registerCustomPolicySteps(sc)
 }
 
 func selfHostedGatewayPath(id string) string {
@@ -361,7 +364,8 @@ func (s *Steps) assertSelfHostedGatewayListed(ctx context.Context) error {
 		return err
 	}
 	httpx.ClearPublished(ctx)
-	items, err := listCollection(ctx, s.client, base, token, selfHostedGatewaysPath)
+	// Each page is sent through the management funnel, which publishes it for the assertions.
+	items, err := listCollectionPages(ctx, s.client, base, token, selfHostedGatewaysPath, nil, s.funnel)
 	if err != nil {
 		return fmt.Errorf("listing self-hosted gateways: %w", err)
 	}

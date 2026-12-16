@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -35,6 +35,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,7 +46,12 @@ import (
 	commonconstants "github.com/wso2/api-platform/common/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+	"gopkg.in/yaml.v3"
 )
+
+// ErrDeploymentSyncNotSupported is returned by FetchControlPlaneDeployments when the
+// control plane answers GET /deployments with 404.
+var ErrDeploymentSyncNotSupported = errors.New("control plane does not support deployment sync")
 
 // defaultMaxResponseBytes is the fallback ceiling applied to response bodies
 // read from the platform-API when PlatformAPIConfig.MaxResponseBytes is unset.
@@ -475,6 +481,48 @@ func (s *APIUtilsService) FetchSubscriptionPlans() ([]models.SubscriptionPlan, e
 	return plans, nil
 }
 
+// ControlPlaneBudget is a budget created in the control plane, as budget.created and
+// budget.updated events and GET /budgets carry it: the Budget kind, with the control
+// plane's ID for it and when it last changed.
+type ControlPlaneBudget struct {
+	BudgetID  string          `json:"budgetId"`
+	UpdatedAt time.Time       `json:"updatedAt"`
+	Budget    json.RawMessage `json:"budget"`
+}
+
+// FetchBudgets fetches the control-plane budgets this gateway enforces, for the sync on
+// connect.
+func (s *APIUtilsService) FetchBudgets() ([]ControlPlaneBudget, error) {
+	budgetsURL := s.getBaseURL() + "/budgets"
+	ctx, cancel := context.WithTimeout(context.Background(), s.config.Timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", budgetsURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create budgets request: %w", err)
+	}
+	req.Header.Add("api-key", s.config.Token)
+	req.Header.Add("Accept", "application/json")
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch budgets: %w", SendFailure(req, err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		// A control plane without budgets (AI Workspace) does not serve the list.
+		return nil, ErrBudgetsNotSupported
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("budgets request failed with status %d", resp.StatusCode)
+	}
+	var budgets []ControlPlaneBudget
+	if err := json.NewDecoder(io.LimitReader(resp.Body, s.config.MaxResponseBytes)).Decode(&budgets); err != nil {
+		return nil, fmt.Errorf("failed to decode budgets response: %w", DecodeFailure(err))
+	}
+	s.logger.Info("Fetched control-plane budgets", slog.Int("count", len(budgets)))
+	return budgets, nil
+}
+
 // maxZipEntries caps how many entries an inbound API definition archive may
 // contain, before any entry is opened — a bound independent of the
 // decompressed-size guard below, since a zip bomb can also be built from many
@@ -725,7 +773,10 @@ func (s *APIUtilsService) fetchZip(resourcePath, resourceLabel string) ([]byte, 
 
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, s.config.MaxResponseBytes))
-		return nil, "", fmt.Errorf("%s request failed with status %d: %s", resourceLabel, resp.StatusCode, string(bodyBytes))
+		return nil, "", &controlPlaneStatusError{
+			msg:    fmt.Sprintf("%s request failed with status %d: %s", resourceLabel, resp.StatusCode, string(bodyBytes)),
+			status: resp.StatusCode,
+		}
 	}
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, s.config.MaxResponseBytes+1))
@@ -741,6 +792,75 @@ func (s *APIUtilsService) fetchZip(resourcePath, resourceLabel string) ([]byte, 
 	)
 
 	return bodyBytes, resp.Header.Get("Content-Type"), nil
+}
+
+var ErrControlPlaneNotFound = errors.New("control plane resource not found")
+
+// controlPlaneStatusError is a non-200 answer from the control plane. Its
+// message is the one fetchZip has always returned; it additionally matches
+// ErrControlPlaneNotFound when the status was 404.
+type controlPlaneStatusError struct {
+	msg    string
+	status int
+}
+
+func (e *controlPlaneStatusError) Error() string { return e.msg }
+
+func (e *controlPlaneStatusError) Is(target error) bool {
+	return target == ErrControlPlaneNotFound && e.status == http.StatusNotFound
+}
+
+// ErrInvalidLLMProviderTemplateArtifact is returned by
+// FetchLLMProviderTemplateDefinition for a handle that cannot be a template
+// handle, or when the control plane answered 200 with something other than the
+// requested template.
+var ErrInvalidLLMProviderTemplateArtifact = errors.New("invalid LLM provider template artifact")
+
+// llmProviderTemplateHandlePattern is the set of handles the control plane can
+// hold: letters, digits, hyphens and underscores. Restricting it keeps the
+// handle a single, unescaped path segment.
+var llmProviderTemplateHandlePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`)
+
+// FetchLLMProviderTemplateDefinition downloads an LLM provider template from
+// the control plane's gateway-internal API, GET {base}/llm-provider-templates/{handle},
+// and returns the template's YAML. The control plane answers with a ZIP holding
+// one entry, llm-provider-template-{handle}.yaml, or 404 when it has no such
+// template (errors.Is(err, ErrControlPlaneNotFound)). The YAML must be an
+// LlmProviderTemplate whose metadata.name is handle; anything else is
+// ErrInvalidLLMProviderTemplateArtifact.
+func (s *APIUtilsService) FetchLLMProviderTemplateDefinition(handle string) ([]byte, error) {
+	if !llmProviderTemplateHandlePattern.MatchString(handle) {
+		return nil, fmt.Errorf("%w: handle is not a valid template handle", ErrInvalidLLMProviderTemplateArtifact)
+	}
+
+	zipData, err := s.FetchResourceZip("/llm-provider-templates/"+handle, "LLM provider template definition")
+	if err != nil {
+		return nil, err
+	}
+
+	yamlData, err := s.ExtractYAMLFromZip(zipData)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidLLMProviderTemplateArtifact, err)
+	}
+
+	var envelope struct {
+		Kind     string `yaml:"kind"`
+		Metadata struct {
+			Name string `yaml:"name"`
+		} `yaml:"metadata"`
+	}
+	if err := yaml.Unmarshal(yamlData, &envelope); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidLLMProviderTemplateArtifact, err)
+	}
+	if envelope.Kind != string(models.KindLlmProviderTemplate) {
+		return nil, fmt.Errorf("%w: expected kind %s, got %q", ErrInvalidLLMProviderTemplateArtifact,
+			models.KindLlmProviderTemplate, envelope.Kind)
+	}
+	if envelope.Metadata.Name != handle {
+		return nil, fmt.Errorf("%w: requested template %q, got %q", ErrInvalidLLMProviderTemplateArtifact,
+			handle, envelope.Metadata.Name)
+	}
+	return yamlData, nil
 }
 
 // ErrInvalidAgentArtifact is returned by FetchAgentDefinition when the control
@@ -902,6 +1022,9 @@ func (s *APIUtilsService) FetchControlPlaneDeployments(since *time.Time) ([]mode
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: GET %s returned 404", ErrDeploymentSyncNotSupported, deploymentsURL)
+	}
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)
 		return nil, fmt.Errorf("control plane deployments request failed with status %d: %s", resp.StatusCode, string(bodyBytes))
@@ -1142,6 +1265,12 @@ func isOrgLevelKind(kind string) bool {
 	return kind == models.KindLlmProvider || kind == models.KindLlmProviderTemplate
 }
 
+// projectIsOptional reports whether an artifact of the kind may be pushed without a project.
+// An MCP proxy without one is organization-level.
+func projectIsOptional(kind string) bool {
+	return isOrgLevelKind(kind) || kind == models.KindMcp
+}
+
 // structToMap converts the typed artifact configuration into a generic map by
 // round-tripping through JSON, so the CR can be transmitted (and have its metadata
 // labels augmented) without depending on each kind's concrete type.
@@ -1333,7 +1462,7 @@ func (s *APIUtilsService) buildImportArtifactRequest(artifact *models.StoredConf
 	if err != nil {
 		return ImportArtifactRequest{}, fmt.Errorf("failed to encode artifact configuration: %w", err)
 	}
-	if !isOrgLevelKind(artifact.Kind) && !hasProjectMetadata(configuration) {
+	if !projectIsOptional(artifact.Kind) && !hasProjectMetadata(configuration) {
 		return ImportArtifactRequest{}, fmt.Errorf("cannot push artifact %s (kind %s) to the control plane: a project is required as the %q metadata annotation",
 			artifact.UUID, artifact.Kind, commonconstants.AnnotationProjectID)
 	}

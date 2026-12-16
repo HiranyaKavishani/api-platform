@@ -35,6 +35,9 @@ func TestDeleteDeployment_GatewayOriginatedIsReadOnly(t *testing.T) {
 	const restUUID = "bbbbbbbb-0000-0000-0000-000000000001"
 	const mcpUUID = "bbbbbbbb-0000-0000-0000-000000000002"
 	const gqlUUID = "bbbbbbbb-0000-0000-0000-000000000003"
+	const templateUUID = "bbbbbbbb-0000-0000-0000-000000000004"
+	const providerUUID = "bbbbbbbb-0000-0000-0000-000000000005"
+	const proxyUUID = "bbbbbbbb-0000-0000-0000-000000000006"
 	seed := []struct {
 		query string
 		args  []interface{}
@@ -51,6 +54,16 @@ func TestDeleteDeployment_GatewayOriginatedIsReadOnly(t *testing.T) {
 			[]interface{}{gqlUUID, constants.GraphQLApi, importTestOrgID}},
 		{`INSERT INTO graphql_apis (uuid, organization_uuid, handle, display_name, description, project_uuid, configuration, origin) VALUES (?, ?, 'dp-gql', 'DP GraphQL', '', ?, '{}', ?)`,
 			[]interface{}{gqlUUID, importTestOrgID, importTestProjectID, constants.OriginDP}},
+		{`INSERT INTO llm_provider_templates (uuid, organization_uuid, handle, group_id, display_name, configuration) VALUES (?, ?, 'dp-template', 'dp-template', 'DP Template', '{}')`,
+			[]interface{}{templateUUID, importTestOrgID}},
+		{`INSERT INTO artifacts (uuid, type, organization_uuid) VALUES (?, ?, ?)`,
+			[]interface{}{providerUUID, constants.LLMProvider, importTestOrgID}},
+		{`INSERT INTO llm_providers (uuid, handle, display_name, description, template_uuid, configuration, origin, organization_uuid) VALUES (?, 'dp-provider', 'DP Provider', '', ?, '{}', ?, ?)`,
+			[]interface{}{providerUUID, templateUUID, constants.OriginDP, importTestOrgID}},
+		{`INSERT INTO artifacts (uuid, type, organization_uuid) VALUES (?, ?, ?)`,
+			[]interface{}{proxyUUID, constants.LLMProxy, importTestOrgID}},
+		{`INSERT INTO llm_proxies (uuid, handle, display_name, description, project_uuid, provider_uuid, configuration, origin, organization_uuid) VALUES (?, 'dp-proxy', 'DP Proxy', '', ?, ?, '{}', ?, ?)`,
+			[]interface{}{proxyUUID, importTestProjectID, providerUUID, constants.OriginDP, importTestOrgID}},
 	}
 	for _, s := range seed {
 		if _, err := d.db.Exec(s.query, s.args...); err != nil {
@@ -71,5 +84,15 @@ func TestDeleteDeployment_GatewayOriginatedIsReadOnly(t *testing.T) {
 	gql := &GraphQLAPIDeploymentService{graphqlRepo: d.graphqlAPIRepo}
 	if err := gql.DeleteGraphQLAPIDeployment("dp-gql", "dep-1", importTestOrgID); !apperror.ArtifactReadOnly.Is(err) {
 		t.Errorf("GraphQL DeleteGraphQLAPIDeployment error = %v, want ArtifactReadOnly", err)
+	}
+
+	provider := &LLMProviderDeploymentService{providerRepo: repository.NewLLMProviderRepo(d.db)}
+	if err := provider.DeleteLLMProviderDeployment("dp-provider", "dep-1", importTestOrgID); !apperror.ArtifactReadOnly.Is(err) {
+		t.Errorf("LLM provider DeleteLLMProviderDeployment error = %v, want ArtifactReadOnly", err)
+	}
+
+	proxy := &LLMProxyDeploymentService{proxyRepo: repository.NewLLMProxyRepo(d.db)}
+	if err := proxy.DeleteLLMProxyDeployment("dp-proxy", "dep-1", importTestOrgID); !apperror.ArtifactReadOnly.Is(err) {
+		t.Errorf("LLM proxy DeleteLLMProxyDeployment error = %v, want ArtifactReadOnly", err)
 	}
 }
